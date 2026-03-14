@@ -1,139 +1,284 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import mapboxgl from "mapbox-gl";
 import { makeDisplayName } from "../utils/formatters";
+import { ArrowsPointingOutIcon } from "@heroicons/react/24/outline";
 
+// IMPORTANT: Set the token before any map operations
 mapboxgl.accessToken = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN;
 
-export default function MapPanel({ selectedRoute, location, liveLeg }) {
+export default function MapPanel({
+  selectedRoute,
+  location,
+  liveLeg,
+  nextStop,
+  reorderedRemainingStops,
+}) {
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
+  const markersRef = useRef([]);
   const userMarkerRef = useRef(null);
+  const [mapInitialized, setMapInitialized] = useState(false);
 
+  // Initialize map only once
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
+
+    // Check if token exists
+    if (!mapboxgl.accessToken) {
+      console.error("Mapbox access token is missing");
+      return;
+    }
 
     const map = new mapboxgl.Map({
       container: mapContainerRef.current,
       style: "mapbox://styles/mapbox/dark-v11",
-      center: [17.0784, -22.5752],
-      zoom: 11.8,
-      pitch: 45,
-      bearing: -18,
-      antialias: true,
+      center: [17.0784, -22.5752], // Windhoek coordinates
+      zoom: 11,
+      pitch: 0,
+      bearing: 0,
     });
 
-    map.addControl(new mapboxgl.NavigationControl(), "top-right");
-
+    // Add navigation control
     map.addControl(
-      new mapboxgl.GeolocateControl({
-        positionOptions: { enableHighAccuracy: true },
-        trackUserLocation: true,
-        showUserHeading: true,
+      new mapboxgl.NavigationControl({
+        visualizePitch: true,
+        showZoom: true,
+        showCompass: true,
       }),
       "top-right",
     );
 
+    // Add fullscreen control
+    map.addControl(new mapboxgl.FullscreenControl(), "top-right");
+
+    // Wait for map to load
+    map.on("load", () => {
+      console.log("Map loaded successfully");
+      setMapInitialized(true);
+    });
+
+    map.on("error", (e) => {
+      console.error("Map error:", e);
+    });
+
     mapRef.current = map;
 
     return () => {
-      map.remove();
-      mapRef.current = null;
+      // Clean up markers
+      markersRef.current.forEach((marker) => marker.remove());
+      markersRef.current = [];
+      if (userMarkerRef.current) {
+        userMarkerRef.current.remove();
+        userMarkerRef.current = null;
+      }
+      if (mapRef.current) {
+        mapRef.current.remove();
+        mapRef.current = null;
+      }
     };
   }, []);
 
-  useEffect(() => {
+  // Recenter map to show all stops and current location
+  const handleRecenter = () => {
     const map = mapRef.current;
     if (!map || !selectedRoute) return;
 
-    const assignedCoordinates =
-      selectedRoute.stops?.map((stop) => [stop.longitude, stop.latitude]) || [];
+    const coordinates = [];
+
+    // Add all stops
+    if (selectedRoute.stops) {
+      selectedRoute.stops.forEach((stop) => {
+        coordinates.push([stop.longitude, stop.latitude]);
+      });
+    }
+
+    // Add current location if available
+    if (location) {
+      coordinates.push([location.longitude, location.latitude]);
+    }
+
+    if (coordinates.length === 0) return;
 
     const bounds = new mapboxgl.LngLatBounds();
-    assignedCoordinates.forEach((coord) => bounds.extend(coord));
+    coordinates.forEach((coord) => bounds.extend(coord));
 
-    const render = () => {
-      if (map.getLayer("assigned-route-line"))
-        map.removeLayer("assigned-route-line");
-      if (map.getSource("assigned-route-source"))
-        map.removeSource("assigned-route-source");
+    map.fitBounds(bounds, {
+      padding: 50,
+      maxZoom: 14,
+      duration: 1000,
+    });
+  };
 
-      if (map.getLayer("live-leg-line")) map.removeLayer("live-leg-line");
-      if (map.getSource("live-leg-source")) map.removeSource("live-leg-source");
+  // Update markers and routes when data changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapInitialized || !selectedRoute) return;
 
-      document.querySelectorAll(".stop-dot").forEach((el) => el.remove());
+    // Clear existing markers
+    markersRef.current.forEach((marker) => marker.remove());
+    markersRef.current = [];
 
-      map.addSource("assigned-route-source", {
+    // Clear existing layers and sources
+    ["route-assigned", "route-live"].forEach((id) => {
+      if (map.getLayer(id)) map.removeLayer(id);
+      if (map.getSource(id)) map.removeSource(id);
+    });
+
+    // Add assigned route
+    if (selectedRoute.stops && selectedRoute.stops.length > 1) {
+      const routeCoordinates = selectedRoute.stops.map((stop) => [
+        stop.longitude,
+        stop.latitude,
+      ]);
+
+      map.addSource("route-assigned", {
         type: "geojson",
         data: {
           type: "Feature",
+          properties: {},
           geometry: {
             type: "LineString",
-            coordinates: assignedCoordinates,
+            coordinates: routeCoordinates,
           },
         },
       });
 
       map.addLayer({
-        id: "assigned-route-line",
+        id: "route-assigned",
         type: "line",
-        source: "assigned-route-source",
+        source: "route-assigned",
+        layout: {
+          "line-join": "round",
+          "line-cap": "round",
+        },
         paint: {
-          "line-color": "#38bdf8",
-          "line-width": 4,
-          "line-opacity": 0.35,
+          "line-color": "#3b82f6",
+          "line-width": 3,
+          "line-opacity": 0.6,
+          "line-dasharray": [2, 1],
+        },
+      });
+    }
+
+    // Add live route if available
+    if (liveLeg?.geometry?.coordinates?.length) {
+      map.addSource("route-live", {
+        type: "geojson",
+        data: {
+          type: "Feature",
+          properties: {},
+          geometry: liveLeg.geometry,
         },
       });
 
-      if (liveLeg?.geometry?.coordinates?.length) {
-        liveLeg.geometry.coordinates.forEach((coord) => bounds.extend(coord));
-
-        map.addSource("live-leg-source", {
-          type: "geojson",
-          data: {
-            type: "Feature",
-            geometry: liveLeg.geometry,
-          },
-        });
-
-        map.addLayer({
-          id: "live-leg-line",
-          type: "line",
-          source: "live-leg-source",
-          paint: {
-            "line-color": "#8b5cf6",
-            "line-width": 6,
-            "line-opacity": 0.95,
-          },
-        });
-      }
-
-      selectedRoute.stops?.forEach((stop, index) => {
-        const el = document.createElement("div");
-        el.className = "stop-dot";
-        el.innerText = String(index + 1);
-
-        new mapboxgl.Marker(el)
-          .setLngLat([stop.longitude, stop.latitude])
-          .setPopup(
-            new mapboxgl.Popup({ offset: 12 }).setHTML(
-              `<strong>${makeDisplayName(stop.location_name)}</strong><br/>Demand: ${stop.demand}`,
-            ),
-          )
-          .addTo(map);
+      map.addLayer({
+        id: "route-live",
+        type: "line",
+        source: "route-live",
+        layout: {
+          "line-join": "round",
+          "line-cap": "round",
+        },
+        paint: {
+          "line-color": "#ef4444",
+          "line-width": 4,
+          "line-opacity": 0.9,
+        },
       });
-
-      if (!bounds.isEmpty()) {
-        map.fitBounds(bounds, { padding: 80, maxZoom: 14 });
-      }
-    };
-
-    if (!map.isStyleLoaded()) {
-      map.once("load", render);
-    } else {
-      render();
     }
-  }, [selectedRoute, liveLeg]);
 
+    // Add stop markers
+    selectedRoute.stops.forEach((stop, index) => {
+      const isDepot = index === 0 || index === selectedRoute.stops.length - 1;
+      const isNextStop =
+        nextStop &&
+        stop.location_name === nextStop.location_name &&
+        stop.latitude === nextStop.latitude &&
+        stop.longitude === nextStop.longitude;
+
+      // Create marker element
+      const el = document.createElement("div");
+      el.className = "custom-marker";
+
+      const markerInner = document.createElement("div");
+      markerInner.className = `w-8 h-8 rounded-full flex items-center justify-center text-xs font-medium border-2 ${
+        isNextStop
+          ? "bg-green-500 border-white text-white shadow-lg"
+          : isDepot
+            ? "bg-purple-600 border-purple-300 text-white"
+            : "bg-blue-600 border-blue-300 text-white"
+      }`;
+      markerInner.textContent = index + 1;
+
+      el.appendChild(markerInner);
+
+      // Create popup
+      const popup = new mapboxgl.Popup({ offset: 25 }).setHTML(`
+        <div style="font-family: Inter, sans-serif;">
+          <strong style="color: #f8fafc; font-size: 14px;">${makeDisplayName(stop.location_name)}</strong>
+          <br/>
+          <span style="color: #94a3b8; font-size: 12px;">Demand: ${stop.demand}</span>
+          ${isDepot ? '<br/><span style="color: #a78bfa; font-size: 11px;">Depot</span>' : ""}
+        </div>
+      `);
+
+      // Add marker to map
+      const marker = new mapboxgl.Marker(el)
+        .setLngLat([stop.longitude, stop.latitude])
+        .setPopup(popup)
+        .addTo(map);
+
+      markersRef.current.push(marker);
+    });
+
+    // ===== TURN INDICATORS CODE - ADD THIS SECTION =====
+    // Add turn indicators for live route
+    if (liveLeg?.geometry?.coordinates?.length && liveLeg.instructions) {
+      // Add small markers for turns
+      liveLeg.instructions.forEach((instruction, idx) => {
+        // Only add for major turns (skip straight instructions)
+        if (
+          instruction.includes("Turn") ||
+          instruction.includes("Merge") ||
+          instruction.includes("Exit")
+        ) {
+          // Get a point along the route for this instruction
+          const coordIndex = Math.min(
+            Math.floor(
+              (idx / liveLeg.instructions.length) *
+                liveLeg.geometry.coordinates.length,
+            ),
+            liveLeg.geometry.coordinates.length - 1,
+          );
+          const coord = liveLeg.geometry.coordinates[coordIndex];
+
+          if (coord) {
+            const el = document.createElement("div");
+            el.className = "custom-marker";
+            el.innerHTML = `<div class="w-5 h-5 rounded-full bg-amber-500 border-2 border-white flex items-center justify-center text-[10px] text-white font-bold shadow-lg">${idx + 1}</div>`;
+
+            const marker = new mapboxgl.Marker(el)
+              .setLngLat(coord)
+              .setPopup(
+                new mapboxgl.Popup({ offset: 25 }).setHTML(
+                  `<div class="text-xs font-medium">${instruction}</div>`,
+                ),
+              )
+              .addTo(map);
+
+            markersRef.current.push(marker);
+          }
+        }
+      });
+    }
+
+    // Recenter on first load of a new route
+    if (selectedRoute) {
+      handleRecenter();
+    }
+  }, [selectedRoute, liveLeg, nextStop, mapInitialized]);
+
+  // Update user location marker
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !location) return;
@@ -141,12 +286,26 @@ export default function MapPanel({ selectedRoute, location, liveLeg }) {
     const lngLat = [location.longitude, location.latitude];
 
     if (!userMarkerRef.current) {
+      // Create user location marker
       const el = document.createElement("div");
-      el.className = "live-dot";
+      el.className = "custom-marker";
+
+      const dot = document.createElement("div");
+      dot.className =
+        "w-4 h-4 rounded-full bg-green-500 border-2 border-white shadow-lg live-pulse";
+      el.appendChild(dot);
+
+      const popup = new mapboxgl.Popup({ offset: 15 }).setHTML(`
+        <div style="font-family: Inter, sans-serif;">
+          <strong style="color: #f8fafc; font-size: 12px;">Current Location</strong>
+          <br/>
+          <span style="color: #94a3b8; font-size: 11px;">Accuracy: ${Math.round(location.accuracy)}m</span>
+        </div>
+      `);
 
       userMarkerRef.current = new mapboxgl.Marker(el)
         .setLngLat(lngLat)
-        .setPopup(new mapboxgl.Popup({ offset: 12 }).setText("You are here"))
+        .setPopup(popup)
         .addTo(map);
     } else {
       userMarkerRef.current.setLngLat(lngLat);
@@ -154,22 +313,27 @@ export default function MapPanel({ selectedRoute, location, liveLeg }) {
   }, [location]);
 
   return (
-    <div className="rounded-3xl border border-white/10 bg-white/6 p-4 backdrop-blur-xl">
-      <div className="mb-3 flex items-center justify-between">
+    <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div className="p-4 border-b border-slate-200 flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold text-white">
-            Live Navigation Map
-          </h2>
-          <p className="text-sm text-slate-400">
-            Cyan = assigned dispatch route, Violet = best route from your GPS to
-            the next stop.
+          <h2 className="text-sm font-medium text-slate-900">Live Map View</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {location ? "Live tracking active" : "Waiting for GPS..."}
           </p>
         </div>
+        <button
+          onClick={handleRecenter}
+          className="p-2 rounded-lg hover:bg-slate-100 transition"
+          title="Recenter map"
+        >
+          <ArrowsPointingOutIcon className="w-4 h-4 text-slate-500" />
+        </button>
       </div>
-
-      <div className="h-[620px] overflow-hidden rounded-3xl border border-white/10">
-        <div ref={mapContainerRef} className="h-full w-full" />
-      </div>
+      <div
+        ref={mapContainerRef}
+        className="w-full h-[500px]"
+        style={{ minHeight: "500px" }}
+      />
     </div>
   );
 }
