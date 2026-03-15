@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Navbar from "./components/Navbar";
 import QuickStats from "./components/QuickStats";
 import FleetStatus from "./components/FleetStatus";
 import RouteOptimization from "./components/RouteOptimization";
-import LiveTrackingCard from "./components/LiveTrackingCard";
 import MapPanel from "./components/MapPanel";
 import DeviationAlert from "./components/DeviationAlert";
 import DriverNavigationPanel from "./components/DriverNavigationPanel";
@@ -12,11 +11,13 @@ import SimulationService from "./services/SimulationService";
 import SimulationControls from "./components/SimulationControls";
 import OptimizationResults from "./components/OptimizationResults";
 import RouteOptimizationService from "./services/RouteOptimizationService";
-import { ArrowPathIcon } from "@heroicons/react/24/outline";
+import {
+  ArrowPathIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+} from "@heroicons/react/24/outline";
 import useLiveLocation from "./hooks/useLiveLocation";
-import { MapIcon } from "@heroicons/react/24/outline";
 
-// Helper functions (these are NOT hooks, so they're fine outside component)
 function getRemainingStops(route, completedStopKeys) {
   if (!route?.stops?.length) return [];
   return route.stops.filter((stop, index) => {
@@ -51,16 +52,19 @@ function countClosures(annotation) {
 
 function buildAiOverview(bestRoute, alternativeRoutes) {
   if (!bestRoute) return "No live route explanation available.";
+
   const reasons = [];
   reasons.push(
     `Best route selected because it has the lowest ETA at ${bestRoute.duration_min} minutes.`,
   );
+
   const bestCongestion = bestRoute.congestion_summary || {
     low: 0,
     moderate: 0,
     heavy: 0,
     severe: 0,
   };
+
   if (bestCongestion.severe > 0 || bestCongestion.heavy > 0) {
     reasons.push(
       "Some congestion is still present on the selected route, but it remains the fastest available option.",
@@ -70,38 +74,44 @@ function buildAiOverview(bestRoute, alternativeRoutes) {
   } else {
     reasons.push("Traffic on the selected route appears low right now.");
   }
+
   if (bestRoute.closure_count > 0) {
     reasons.push(
       `The selected route includes ${bestRoute.closure_count} closure-related segment(s), so review navigation carefully.`,
     );
   }
+
   if (alternativeRoutes.length > 0) {
     const fastestAlt = alternativeRoutes[0];
     const diff = (fastestAlt.duration_min - bestRoute.duration_min).toFixed(1);
+
     if (Number(diff) > 0) {
       reasons.push(
         `The closest alternative is about ${diff} minute(s) slower than the selected route.`,
       );
     }
+
     const altHasMoreCongestion =
       (fastestAlt.congestion_summary?.heavy || 0) +
         (fastestAlt.congestion_summary?.severe || 0) >
       (bestCongestion.heavy || 0) + (bestCongestion.severe || 0);
+
     if (altHasMoreCongestion) {
       reasons.push(
         "Alternative routes show heavier congestion than the selected route.",
       );
     }
+
     if ((fastestAlt.closure_count || 0) > (bestRoute.closure_count || 0)) {
       reasons.push(
         "Alternative routes may contain more closure-affected segments.",
       );
     }
   }
+
   return reasons.join(" ");
 }
 
-// This is NOT a hook - it's a regular async function
 async function fetchMapboxAlternatives(from, to, accessToken) {
   const coordinates = `${from.longitude},${from.latitude};${to.longitude},${to.latitude}`;
   const url =
@@ -158,9 +168,46 @@ async function fetchMapboxAlternatives(from, to, accessToken) {
   });
 }
 
+function buildSimulationUiState(phase, message = "") {
+  const config = {
+    idle: {
+      phase: "idle",
+      label: "Idle",
+      message: message || "Simulation is ready to start.",
+    },
+    running: {
+      phase: "running",
+      label: "Running",
+      message: message || "Truck is moving along the planned route.",
+    },
+    paused: {
+      phase: "paused",
+      label: "Paused",
+      message: message || "Simulation is paused at the current position.",
+    },
+    "off-route": {
+      phase: "off-route",
+      label: "Off Route",
+      message: message || "Truck is moving away from the planned route.",
+    },
+    rerouting: {
+      phase: "rerouting",
+      label: "Rerouting",
+      message: message || "Truck is being brought back to the planned route.",
+    },
+    completed: {
+      phase: "completed",
+      label: "Completed",
+      message: message || "Simulation completed successfully.",
+    },
+  };
+
+  return config[phase] || config.idle;
+}
+
 export default function App() {
   const [data, setData] = useState(null);
-  const [selectedTruckId, setSelectedTruckId] = useState(null);
+  const [selectedDriverId, setSelectedDriverId] = useState(2);
   const [error, setError] = useState("");
   const [simulationRunning, setSimulationRunning] = useState(false);
   const [simulationProgress, setSimulationProgress] = useState(0);
@@ -177,144 +224,17 @@ export default function App() {
   const [isChoosingNextStop, setIsChoosingNextStop] = useState(false);
   const [selectedAlternativeId, setSelectedAlternativeId] = useState(null);
   const [showDriverView, setShowDriverView] = useState(false);
-
-  // Add these missing state variables
+  const [isRouteOptimizationExpanded, setIsRouteOptimizationExpanded] =
+    useState(false);
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [optimizedRoute, setOptimizedRoute] = useState(null);
+  const [simulationStatus, setSimulationStatus] = useState(
+    buildSimulationUiState("idle"),
+  );
 
-  const { location, locationError, permissionState } = useLiveLocation();
+  const { location, locationError, permissionState, isSimulated, useRealGPS } =
+    useLiveLocation();
 
-  useEffect(() => {
-    async function loadRoutes() {
-      try {
-        setLoading(true);
-        const response = await fetch("/routes.json");
-        if (!response.ok) throw new Error("Failed to load routes.json");
-        const text = await response.text();
-        if (!text.trim()) throw new Error("routes.json is empty");
-        const json = JSON.parse(text);
-        setData(json);
-        if (json.routes?.length) {
-          setSelectedTruckId(json.routes[0].truck_id);
-        }
-      } catch (err) {
-        setError(err.message || "Unable to load route data");
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadRoutes();
-  }, []);
-
-  const selectedRoute = useMemo(() => {
-    if (!data?.routes || selectedTruckId == null) return null;
-    return (
-      data.routes.find((route) => route.truck_id === selectedTruckId) || null
-    );
-  }, [data, selectedTruckId]);
-
-  // Start simulation
-  const startSimulation = () => {
-    if (!displayedLiveRoute || !displayedLiveRoute.geometry) {
-      alert("No route available for simulation");
-      return;
-    }
-
-    // Set route stops for proximity detection
-    if (selectedRoute) {
-      // Filter out depots for stop tracking
-      const deliveryStops = selectedRoute.stops.filter(
-        (_, index) => index !== 0 && index !== selectedRoute.stops.length - 1,
-      );
-      SimulationService.setRouteStops(deliveryStops);
-    }
-
-    // Start simulation
-    simulationRef.current = SimulationService.startSimulation(
-      displayedLiveRoute,
-      (update) => {
-        if (update.finished) {
-          setSimulationRunning(false);
-          setSimulationProgress(100);
-          alert("Simulation complete! All stops visited.");
-        } else if (update.deviationAlert) {
-          // Show deviation alert
-          setDeviationAlert({
-            visible: true,
-            message: update.message,
-            attemptsLeft: update.attemptsLeft,
-            severity: update.attemptsLeft <= 1 ? "error" : "warning",
-          });
-
-          // Speak the alert
-          if ("speechSynthesis" in window) {
-            const utterance = new SpeechSynthesisUtterance(update.message);
-            utterance.rate = 1;
-            window.speechSynthesis.speak(utterance);
-          }
-        } else if (update.reroutingAlert) {
-          setDeviationAlert({
-            visible: true,
-            message: update.message,
-            attemptsLeft: update.attemptsLeft,
-            severity: "info",
-          });
-        } else {
-          // Normal position update
-          window.dispatchEvent(
-            new CustomEvent("simulation-location-update", {
-              detail: {
-                latitude: update.latitude,
-                longitude: update.longitude,
-                accuracy: update.accuracy,
-                speed: update.speed,
-                heading: update.heading,
-                timestamp: update.timestamp,
-                isSimulated: true,
-                deviation: update.deviation,
-              },
-            }),
-          );
-
-          setSimulationProgress(update.progress);
-
-          if (update.currentStop) {
-            setCurrentSimStop(update.currentStop);
-            setVisitedStops((prev) => [
-              ...prev,
-              update.currentStop.location_name,
-            ]);
-            handleArriveAtStop();
-          }
-        }
-      },
-      50,
-    );
-
-    setSimulationRunning(true);
-  };
-
-  // Pause simulation
-  const pauseSimulation = () => {
-    SimulationService.pauseSimulation();
-    setSimulationRunning(false);
-  };
-
-  // Stop simulation
-  const stopSimulation = () => {
-    SimulationService.stopSimulation();
-    setSimulationRunning(false);
-    setSimulationProgress(0);
-    setVisitedStops([]);
-    setCurrentSimStop(null);
-  };
-
-  // Change simulation speed
-  const changeSimSpeed = (speed) => {
-    if (simulationRef.current) {
-      simulationRef.current.speed = speed;
-    }
-  };
   const [deviationAlert, setDeviationAlert] = useState({
     visible: false,
     message: "",
@@ -322,10 +242,43 @@ export default function App() {
     severity: "warning",
   });
 
+  useEffect(() => {
+    async function loadRoutes() {
+      try {
+        setLoading(true);
+        const response = await fetch("/routes.json");
+        if (!response.ok) throw new Error("Failed to load routes.json");
+
+        const text = await response.text();
+        if (!text.trim()) throw new Error("routes.json is empty");
+
+        const json = JSON.parse(text);
+        setData(json);
+
+        if (json.routes?.length) {
+          setSelectedDriverId(json.routes[0].truck_id);
+        }
+      } catch (err) {
+        setError(err.message || "Unable to load route data");
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    loadRoutes();
+  }, []);
+
+  const selectedRoute = useMemo(() => {
+    if (!data?.routes || selectedDriverId == null) return null;
+    return (
+      data.routes.find((route) => route.truck_id === selectedDriverId) || null
+    );
+  }, [data, selectedDriverId]);
+
   const completedStopKeys = useMemo(() => {
-    if (!selectedTruckId) return [];
-    return completedStopsByTruck[selectedTruckId] || [];
-  }, [completedStopsByTruck, selectedTruckId]);
+    if (!selectedDriverId) return [];
+    return completedStopsByTruck[selectedDriverId] || [];
+  }, [completedStopsByTruck, selectedDriverId]);
 
   const remainingStops = useMemo(() => {
     return getRemainingStops(selectedRoute, completedStopKeys);
@@ -333,7 +286,7 @@ export default function App() {
 
   useEffect(() => {
     setSelectedAlternativeId(null);
-  }, [selectedTruckId, nextStop?.location_name]);
+  }, [selectedDriverId, nextStop?.location_name]);
 
   useEffect(() => {
     async function chooseBestNextStop() {
@@ -341,6 +294,12 @@ export default function App() {
         setNextStop(null);
         setLiveLeg(null);
         setAlternativeRoutes([]);
+        return;
+      }
+
+      // Important: while actively simulating, keep the chosen leg stable.
+      // Recalculate only when remaining stops change after arrival.
+      if (simulationRunning && isSimulated && nextStop) {
         return;
       }
 
@@ -367,12 +326,12 @@ export default function App() {
               stop,
               accessToken,
             );
+
             const bestCandidateRoute = routes[0];
             return {
               stop,
               bestRoute: bestCandidateRoute,
               alternatives: routes.slice(1),
-              allRoutes: routes,
             };
           }),
         );
@@ -380,6 +339,7 @@ export default function App() {
         candidateResults.sort(
           (a, b) => a.bestRoute.duration_s - b.bestRoute.duration_s,
         );
+
         const bestCandidate = candidateResults[0];
 
         setNextStop(bestCandidate.stop);
@@ -392,8 +352,8 @@ export default function App() {
         });
         setAlternativeRoutes(bestCandidate.alternatives);
         setSelectedAlternativeId(bestCandidate.bestRoute.id);
-      } catch (error) {
-        console.error("Error choosing next stop:", error);
+      } catch (chooseError) {
+        console.error("Error choosing next stop:", chooseError);
         setNextStop(null);
         setLiveLeg(null);
         setAlternativeRoutes([]);
@@ -403,15 +363,25 @@ export default function App() {
     }
 
     chooseBestNextStop();
-  }, [location, selectedRoute, remainingStops]);
+  }, [
+    location,
+    selectedRoute,
+    remainingStops,
+    simulationRunning,
+    isSimulated,
+    nextStop,
+  ]);
 
   const displayedLiveRoute = useMemo(() => {
     if (!liveLeg) return null;
-    if (!selectedAlternativeId || selectedAlternativeId === liveLeg.id)
+    if (!selectedAlternativeId || selectedAlternativeId === liveLeg.id) {
       return liveLeg;
+    }
+
     const selectedAlt = alternativeRoutes.find(
       (route) => route.id === selectedAlternativeId,
     );
+
     return selectedAlt || liveLeg;
   }, [liveLeg, alternativeRoutes, selectedAlternativeId]);
 
@@ -421,15 +391,18 @@ export default function App() {
 
   const handleNavigate = (view) => {
     setCurrentView(view);
-    if (view === "driver-view") {
-      setShowDriverView(true);
-    } else {
-      setShowDriverView(false);
-    }
+    setShowDriverView(view === "driver-view");
   };
-  const handleWrongTurn = () => {
-    if (simulationRef.current) {
-      simulationRef.current.takeWrongTurn();
+
+  const handleDriverChange = (driverId) => {
+    setSelectedDriverId(driverId);
+    setVisitedStops([]);
+    setCurrentSimStop(null);
+    setSimulationProgress(0);
+    setSimulationStatus(buildSimulationUiState("idle"));
+
+    if (simulationRunning) {
+      stopSimulation();
     }
   };
 
@@ -438,21 +411,21 @@ export default function App() {
     setCurrentView("dashboard");
   };
 
-  const handleArriveAtStop = () => {
-    if (!selectedRoute || !nextStop) return;
+  const handleArriveAtStop = (stopOverride = nextStop) => {
+    if (!selectedRoute || !stopOverride) return;
 
     const nextStopIndex = selectedRoute.stops.findIndex(
       (stop, index) =>
         index !== 0 &&
         index !== selectedRoute.stops.length - 1 &&
-        stop.location_name === nextStop.location_name &&
-        stop.latitude === nextStop.latitude &&
-        stop.longitude === nextStop.longitude,
+        stop.location_name === stopOverride.location_name &&
+        stop.latitude === stopOverride.latitude &&
+        stop.longitude === stopOverride.longitude,
     );
 
     if (nextStopIndex === -1) return;
 
-    const stopKey = `${selectedRoute.truck_id}-${nextStop.location_name}-${nextStopIndex}`;
+    const stopKey = `${selectedRoute.truck_id}-${stopOverride.location_name}-${nextStopIndex}`;
 
     setCompletedStopsByTruck((prev) => {
       const current = prev[selectedRoute.truck_id] || [];
@@ -463,6 +436,232 @@ export default function App() {
         [selectedRoute.truck_id]: [...current, stopKey],
       };
     });
+  };
+
+  const dispatchSimulationMode = (enabled) => {
+    window.dispatchEvent(
+      new CustomEvent("simulation-mode-change", {
+        detail: { isSimulated: enabled },
+      }),
+    );
+  };
+
+  const dispatchSimulationLocation = (payload) => {
+    window.dispatchEvent(
+      new CustomEvent("simulation-location-update", {
+        detail: payload,
+      }),
+    );
+  };
+
+  const startSimulation = () => {
+    if (!displayedLiveRoute?.geometry) {
+      alert("No route available for simulation");
+      return;
+    }
+
+    if (simulationStatus.phase === "paused") {
+      SimulationService.resumeSimulation();
+      setSimulationRunning(true);
+      setSimulationStatus(
+        buildSimulationUiState("running", "Simulation resumed."),
+      );
+      dispatchSimulationMode(true);
+      return;
+    }
+
+    if (selectedRoute) {
+      const deliveryStops = selectedRoute.stops.filter(
+        (_, index) => index !== 0 && index !== selectedRoute.stops.length - 1,
+      );
+      SimulationService.setRouteStops(deliveryStops);
+    }
+
+    setVisitedStops([]);
+    setCurrentSimStop(null);
+    setSimulationProgress(0);
+    setSimulationStatus(
+      buildSimulationUiState(
+        "running",
+        "Truck is moving along the planned route.",
+      ),
+    );
+
+    dispatchSimulationMode(true);
+
+    simulationRef.current = SimulationService.startSimulation(
+      displayedLiveRoute,
+      (update) => {
+        switch (update.type) {
+          case "started":
+            setSimulationRunning(true);
+            setSimulationStatus(
+              buildSimulationUiState("running", update.message),
+            );
+            break;
+
+          case "progress":
+            dispatchSimulationLocation({
+              latitude: update.latitude,
+              longitude: update.longitude,
+              accuracy: update.accuracy,
+              speed: update.speed,
+              heading: update.heading,
+              timestamp: update.timestamp,
+              isSimulated: true,
+              deviation: update.deviation,
+            });
+            setSimulationProgress(update.progress ?? 0);
+            if (!update.deviation) {
+              setSimulationStatus(
+                buildSimulationUiState(
+                  "running",
+                  "Truck is moving along the planned route.",
+                ),
+              );
+            }
+            break;
+
+          case "arrived-stop":
+            if (update.currentStop) {
+              setCurrentSimStop(update.currentStop);
+              setVisitedStops((prev) => {
+                if (prev.includes(update.currentStop.location_name))
+                  return prev;
+                return [...prev, update.currentStop.location_name];
+              });
+              handleArriveAtStop(update.currentStop);
+              setSimulationStatus(
+                buildSimulationUiState("running", update.message),
+              );
+            }
+            break;
+
+          case "deviation-started":
+            setSimulationStatus(
+              buildSimulationUiState("off-route", update.message),
+            );
+            setDeviationAlert({
+              visible: true,
+              message: update.message,
+              attemptsLeft: update.attemptsLeft ?? 0,
+              severity: update.severity || "warning",
+            });
+
+            if ("speechSynthesis" in window) {
+              const utterance = new SpeechSynthesisUtterance(update.message);
+              utterance.rate = 1;
+              window.speechSynthesis.cancel();
+              window.speechSynthesis.speak(utterance);
+            }
+            break;
+
+          case "deviation-progress":
+            dispatchSimulationLocation({
+              latitude: update.latitude,
+              longitude: update.longitude,
+              accuracy: update.accuracy,
+              speed: update.speed,
+              heading: update.heading,
+              timestamp: update.timestamp,
+              isSimulated: true,
+              deviation: true,
+            });
+            setSimulationStatus(
+              buildSimulationUiState(
+                "off-route",
+                "Truck is off route. Returning to planned route shortly.",
+              ),
+            );
+            break;
+
+          case "rerouted":
+            setSimulationStatus(
+              buildSimulationUiState("rerouting", update.message),
+            );
+            setDeviationAlert({
+              visible: true,
+              message: update.message,
+              attemptsLeft: update.attemptsLeft ?? 0,
+              severity: "info",
+            });
+            break;
+
+          case "paused":
+            setSimulationRunning(false);
+            setSimulationStatus(
+              buildSimulationUiState("paused", update.message),
+            );
+            break;
+
+          case "resumed":
+            setSimulationRunning(true);
+            setSimulationStatus(
+              buildSimulationUiState("running", update.message),
+            );
+            break;
+
+          case "completed":
+            setSimulationRunning(false);
+            setSimulationProgress(100);
+            setSimulationStatus(
+              buildSimulationUiState("completed", update.message),
+            );
+            dispatchSimulationMode(false);
+            useRealGPS();
+            break;
+
+          case "stopped":
+            setSimulationRunning(false);
+            setSimulationProgress(0);
+            setCurrentSimStop(null);
+            setSimulationStatus(buildSimulationUiState("idle", update.message));
+            dispatchSimulationMode(false);
+            useRealGPS();
+            break;
+
+          default:
+            break;
+        }
+      },
+      50,
+    );
+
+    setSimulationRunning(true);
+  };
+
+  const pauseSimulation = () => {
+    SimulationService.pauseSimulation();
+    setSimulationRunning(false);
+    setSimulationStatus(
+      buildSimulationUiState(
+        "paused",
+        "Simulation paused at current position.",
+      ),
+    );
+  };
+
+  const stopSimulation = () => {
+    SimulationService.stopSimulation();
+    setSimulationRunning(false);
+    setSimulationProgress(0);
+    setVisitedStops([]);
+    setCurrentSimStop(null);
+    setSimulationStatus(buildSimulationUiState("idle", "Simulation stopped."));
+    dispatchSimulationMode(false);
+    useRealGPS();
+  };
+
+  const changeSimSpeed = (speed) => {
+    if (simulationRef.current) {
+      simulationRef.current.setSpeed(speed);
+    }
+  };
+
+  const handleWrongTurn = () => {
+    if (simulationRef.current) {
+      simulationRef.current.takeWrongTurn();
+    }
   };
 
   if (loading) {
@@ -489,16 +688,15 @@ export default function App() {
     );
   }
 
-  // Render different views based on currentView
   const renderContent = () => {
     switch (currentView) {
       case "fleet":
         return (
-          <div className="p-8">
+          <div className="p-4 sm:p-8">
             <h2 className="text-2xl font-semibold text-slate-900 mb-6">
               Fleet Management
             </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
               {data.routes.map((route) => (
                 <div
                   key={route.truck_id}
@@ -509,7 +707,9 @@ export default function App() {
                   </h3>
                   <p className="text-slate-500 mt-1">
                     Driver:{" "}
-                    {route.truck_id === 2 ? "Michael Chen" : "Sarah Johnson"}
+                    {route.truck_id === 2
+                      ? "David Temilade"
+                      : "Aina Alexa Imene"}
                   </p>
                   <p className="text-slate-500">Load: {route.load}</p>
                   <p className="text-slate-500">
@@ -517,10 +717,10 @@ export default function App() {
                   </p>
                   <button
                     onClick={() => {
-                      setSelectedTruckId(route.truck_id);
+                      handleDriverChange(route.truck_id);
                       setCurrentView("dashboard");
                     }}
-                    className="mt-4 px-4 py-2 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700"
+                    className="mt-4 px-4 py-2 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700 w-full sm:w-auto"
                   >
                     View Details
                   </button>
@@ -532,13 +732,12 @@ export default function App() {
 
       case "routes":
         return (
-          <div className="p-8">
+          <div className="p-4 sm:p-8">
             <h2 className="text-2xl font-semibold text-slate-900 mb-6">
               Route Optimization
             </h2>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Control Panel */}
               <div className="lg:col-span-1 space-y-6">
                 <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
                   <h3 className="text-lg font-medium text-slate-900 mb-4">
@@ -552,17 +751,17 @@ export default function App() {
                       </label>
                       <select
                         className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        value={selectedTruckId || ""}
+                        value={selectedDriverId || ""}
                         onChange={(e) =>
-                          setSelectedTruckId(Number(e.target.value))
+                          handleDriverChange(Number(e.target.value))
                         }
                       >
                         {data.routes.map((route) => (
                           <option key={route.truck_id} value={route.truck_id}>
                             Truck #{route.truck_id} (Driver:{" "}
                             {route.truck_id === 2
-                              ? "Michael Chen"
-                              : "Sarah Johnson"}
+                              ? "David Temilade"
+                              : "Aina Alexa Imene"}
                             )
                           </option>
                         ))}
@@ -604,21 +803,19 @@ export default function App() {
                           const optimizationService =
                             new RouteOptimizationService(accessToken);
 
-                          // Get all stops including depots
                           const stops = selectedRoute.stops;
-
                           const result =
                             await optimizationService.optimizeRoute(stops);
 
                           if (result.success) {
                             setOptimizedRoute(result.route);
 
-                            // Show success message
                             const comparison =
                               optimizationService.compareRoutes(
                                 selectedRoute,
                                 result.route,
                               );
+
                             alert(
                               `Optimization complete!\n\n` +
                                 `Original distance: ${comparison.originalDistance} km\n` +
@@ -628,8 +825,11 @@ export default function App() {
                           } else {
                             alert(`Optimization failed: ${result.error}`);
                           }
-                        } catch (error) {
-                          console.error("Optimization error:", error);
+                        } catch (optimizationError) {
+                          console.error(
+                            "Optimization error:",
+                            optimizationError,
+                          );
                           alert("Failed to optimize route. Please try again.");
                         } finally {
                           setIsOptimizing(false);
@@ -650,7 +850,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Current Route Info */}
                 {selectedRoute && (
                   <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
                     <h3 className="text-lg font-medium text-slate-900 mb-4">
@@ -680,29 +879,27 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Optimization Results */}
                 {optimizedRoute && (
                   <OptimizationResults
                     isOptimizing={isOptimizing}
                     originalRoute={selectedRoute}
                     optimizedRoute={optimizedRoute}
-                    onApplyOptimization={(optimizedRoute) => {
+                    onApplyOptimization={(routeToApply) => {
                       alert(
                         "Optimized route applied! The map would now show the new route.",
                       );
                       setLiveLeg((prev) => ({
                         ...prev,
-                        geometry: optimizedRoute.geometry,
-                        instructions: optimizedRoute.instructions,
-                        distance: optimizedRoute.distance,
-                        duration: optimizedRoute.duration,
+                        geometry: routeToApply.geometry,
+                        instructions: routeToApply.instructions,
+                        distance: routeToApply.distance,
+                        duration: routeToApply.duration,
                       }));
                     }}
                   />
                 )}
               </div>
 
-              {/* Map Panel */}
               <div className="lg:col-span-2">
                 <MapPanel
                   selectedRoute={selectedRoute}
@@ -718,11 +915,11 @@ export default function App() {
 
       case "analytics":
         return (
-          <div className="p-8">
+          <div className="p-4 sm:p-8">
             <h2 className="text-2xl font-semibold text-slate-900 mb-6">
               Analytics Dashboard
             </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
               <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
                 <h3 className="text-lg font-medium text-slate-900">
                   Performance Metrics
@@ -773,41 +970,21 @@ export default function App() {
       default:
         return (
           <>
-            {/* Page header */}
-            <div className="mb-8">
-              <h1 className="text-2xl font-semibold text-slate-900">
+            <div className="mb-6 sm:mb-8">
+              <h1 className="text-xl sm:text-2xl font-semibold text-slate-900">
                 Dashboard Overview
               </h1>
-              <p className="text-slate-500 mt-1">
+              <p className="text-sm sm:text-base text-slate-500 mt-1">
                 Monitor and manage your fleet in real-time
               </p>
             </div>
 
-            {/* Quick stats */}
-            <div className="mb-8">
+            <div className="mb-6 sm:mb-8">
               <QuickStats summary={data.summary} />
             </div>
 
-            {/* Main grid */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Left column - Fleet and routes */}
-              <div className="lg:col-span-1 space-y-6">
-                {userRole === "admin" && (
-                  <FleetStatus
-                    routes={data.routes}
-                    selectedTruckId={selectedTruckId}
-                    onSelectTruck={setSelectedTruckId}
-                  />
-                )}
-                <RouteOptimization
-                  route={selectedRoute}
-                  nextStop={nextStop}
-                  remainingStops={remainingStops}
-                />
-              </div>
-
-              {/* Middle column - Map */}
-              <div className="lg:col-span-1">
+              <div className="lg:col-span-1 order-1 lg:order-2">
                 <MapPanel
                   selectedRoute={selectedRoute}
                   location={location}
@@ -817,8 +994,55 @@ export default function App() {
                 />
               </div>
 
-              {/* Right column - Navigation */}
-              <div className="lg:col-span-1 space-y-6">
+              <div className="lg:col-span-1 space-y-6 order-2 lg:order-1">
+                {userRole === "admin" && (
+                  <FleetStatus
+                    routes={data.routes}
+                    selectedDriverId={selectedDriverId}
+                    onSelectDriver={handleDriverChange}
+                  />
+                )}
+
+                <div className="block lg:hidden">
+                  <button
+                    onClick={() =>
+                      setIsRouteOptimizationExpanded(
+                        !isRouteOptimizationExpanded,
+                      )
+                    }
+                    className="w-full flex items-center justify-between p-4 bg-white rounded-xl border border-slate-200 shadow-sm"
+                  >
+                    <span className="font-medium text-slate-900">
+                      Route Optimization
+                    </span>
+                    {isRouteOptimizationExpanded ? (
+                      <ChevronUpIcon className="w-5 h-5 text-slate-500" />
+                    ) : (
+                      <ChevronDownIcon className="w-5 h-5 text-slate-500" />
+                    )}
+                  </button>
+
+                  {isRouteOptimizationExpanded && (
+                    <div className="mt-2">
+                      <RouteOptimization
+                        route={selectedRoute}
+                        nextStop={nextStop}
+                        remainingStops={remainingStops}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="hidden lg:block">
+                  <RouteOptimization
+                    route={selectedRoute}
+                    nextStop={nextStop}
+                    remainingStops={remainingStops}
+                  />
+                </div>
+              </div>
+
+              <div className="lg:col-span-1 space-y-6 order-3">
                 <DriverNavigationPanel
                   liveLeg={displayedLiveRoute}
                   nextStop={nextStop}
@@ -827,8 +1051,25 @@ export default function App() {
                   remainingStops={remainingStops}
                 />
 
-                {/* Driver instructions card (optional - can remove if DriverNavigationPanel already shows instructions) */}
-                {liveLeg && liveLeg.instructions && (
+                {displayedLiveRoute && (
+                  <SimulationControls
+                    isRunning={simulationRunning}
+                    onStart={startSimulation}
+                    onPause={pauseSimulation}
+                    onStop={stopSimulation}
+                    onSpeedChange={changeSimSpeed}
+                    progress={simulationProgress}
+                    visitedStops={visitedStops}
+                    totalStops={remainingStops.length}
+                    currentStop={currentSimStop}
+                    onWrongTurn={handleWrongTurn}
+                    status={simulationStatus}
+                    isSimulated={isSimulated}
+                    locationError={locationError}
+                  />
+                )}
+
+                {liveLeg?.instructions && (
                   <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
                     <h3 className="text-sm font-medium text-slate-900 mb-4">
                       Next Maneuvers
@@ -838,7 +1079,7 @@ export default function App() {
                         .slice(0, 3)
                         .map((instruction, idx) => (
                           <div key={idx} className="flex items-start gap-3">
-                            <div className="w-5 h-5 rounded-full bg-slate-100 flex items-center justify-center text-xs text-slate-600">
+                            <div className="w-5 h-5 rounded-full bg-slate-100 flex items-center justify-center text-xs text-slate-600 flex-shrink-0">
                               {idx + 1}
                             </div>
                             <p className="text-sm text-slate-700">
@@ -849,41 +1090,37 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-slate-500">Location Source</span>
+                    <span className="font-medium text-slate-900">
+                      {isSimulated ? "Simulation" : "GPS"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-sm mt-2">
+                    <span className="text-slate-500">Permission</span>
+                    <span className="font-medium text-slate-900">
+                      {permissionState}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-sm mt-2">
+                    <span className="text-slate-500">Next Stop Selection</span>
+                    <span className="font-medium text-slate-900">
+                      {isChoosingNextStop
+                        ? "Updating..."
+                        : nextStop
+                          ? "Ready"
+                          : "Waiting"}
+                    </span>
+                  </div>
+                </div>
               </div>
-              {/* Simulation Controls - only show when there's a live route */}
-              {displayedLiveRoute && (
-                <SimulationControls
-                  isRunning={simulationRunning}
-                  onStart={startSimulation}
-                  onPause={pauseSimulation}
-                  onStop={stopSimulation}
-                  onSpeedChange={changeSimSpeed}
-                  progress={simulationProgress}
-                  visitedStops={visitedStops}
-                  totalStops={remainingStops.length}
-                  currentStop={currentSimStop}
-                />
-              )}
             </div>
           </>
         );
     }
   };
-  {
-    /* Deviation Alert */
-  }
-  <DeviationAlert
-    isVisible={deviationAlert.visible}
-    message={deviationAlert.message}
-    attemptsLeft={deviationAlert.attemptsLeft}
-    severity={deviationAlert.severity}
-    onDismiss={() => setDeviationAlert((prev) => ({ ...prev, visible: false }))}
-    onReroute={() => {
-      // Force reroute back to planned path
-      setDeviationAlert((prev) => ({ ...prev, visible: false }));
-      // The simulation will automatically reroute
-    }}
-  />;
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -891,13 +1128,28 @@ export default function App() {
         userRole={userRole}
         onRoleToggle={toggleRole}
         onNavigate={handleNavigate}
+        drivers={data.routes}
+        selectedDriverId={selectedDriverId}
+        onDriverChange={handleDriverChange}
       />
 
-      <main className="px-4 sm:px-6 lg:px-8 py-8">
+      <main className="px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8">
         <div className="max-w-[1600px] mx-auto">{renderContent()}</div>
       </main>
 
-      {/* Driver View Modal */}
+      <DeviationAlert
+        isVisible={deviationAlert.visible}
+        message={deviationAlert.message}
+        attemptsLeft={deviationAlert.attemptsLeft}
+        severity={deviationAlert.severity}
+        onDismiss={() =>
+          setDeviationAlert((prev) => ({ ...prev, visible: false }))
+        }
+        onReroute={() => {
+          setDeviationAlert((prev) => ({ ...prev, visible: false }));
+        }}
+      />
+
       {showDriverView && (
         <DriverView
           isOpen={showDriverView}

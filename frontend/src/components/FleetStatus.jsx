@@ -3,15 +3,15 @@ import { TruckIcon } from "@heroicons/react/24/outline";
 
 export default function FleetStatus({
   routes,
-  selectedTruckId,
-  onSelectTruck,
+  selectedDriverId,
+  onSelectDriver,
 }) {
   const [filter, setFilter] = useState("all");
 
   const getStatus = (truckId) => {
     const statuses = {
-      2: { status: "active", driver: "Michael Chen", eta: "15 min" },
-      3: { status: "idle", driver: "Sarah Johnson", eta: "—" },
+      2: { status: "active", driver: "David Temilade", eta: "15 min" },
+      3: { status: "idle", driver: "Aina Alexa Imene", eta: "—" },
     };
     return (
       statuses[truckId] || { status: "active", driver: "Unknown", eta: "—" }
@@ -73,14 +73,16 @@ export default function FleetStatus({
       <div className="divide-y divide-slate-200">
         {filteredRoutes.map((route) => {
           const { status, driver, eta } = getStatus(route.truck_id);
-          const isSelected = route.truck_id === selectedTruckId;
+          const isSelected = route.truck_id === selectedDriverId;
 
           return (
             <button
               key={route.truck_id}
-              onClick={() => onSelectTruck(route.truck_id)}
+              onClick={() => onSelectDriver(route.truck_id)}
               className={`w-full p-4 text-left transition ${
-                isSelected ? "bg-blue-50" : "hover:bg-slate-50"
+                isSelected
+                  ? "bg-blue-50 border-l-4 border-blue-600"
+                  : "hover:bg-slate-50"
               }`}
             >
               <div className="flex items-center gap-4">

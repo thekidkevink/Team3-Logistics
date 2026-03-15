@@ -18,7 +18,7 @@ export default function QuickStats({ summary }) {
       borderColor: "border-blue-200",
     },
     {
-      name: "Total Stops",
+      name: "Total Delivery Points",
       value: summary?.total_assigned_stops || 0,
       icon: MapPinIcon,
       change: "+12",
@@ -50,24 +50,28 @@ export default function QuickStats({ summary }) {
   ];
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
       {stats.map((stat) => (
         <div
           key={stat.name}
-          className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm hover:shadow-md transition-shadow"
+          className="bg-white rounded-xl border border-slate-200 p-4 sm:p-6 shadow-sm hover:shadow-md transition-shadow"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-start justify-between">
             <div>
-              <p className="text-sm font-medium text-slate-600">{stat.name}</p>
-              <p className="text-2xl font-semibold text-slate-900 mt-1">
+              <p className="text-xs sm:text-sm font-medium text-slate-600">
+                {stat.name}
+              </p>
+              <p className="text-lg sm:text-2xl font-semibold text-slate-900 mt-1">
                 {stat.value}
               </p>
             </div>
-            <div className={`p-3 rounded-lg ${stat.bgColor} ${stat.iconColor}`}>
-              <stat.icon className="w-6 h-6" />
+            <div
+              className={`p-2 sm:p-3 rounded-lg ${stat.bgColor} ${stat.iconColor}`}
+            >
+              <stat.icon className="w-4 h-4 sm:w-6 sm:h-6" />
             </div>
           </div>
-          <div className="mt-4 flex items-center gap-2">
+          {/* <div className="mt-2 sm:mt-4 flex items-center gap-1 sm:gap-2">
             <span
               className={`text-xs font-medium ${
                 stat.changeType === "increase"
@@ -77,8 +81,10 @@ export default function QuickStats({ summary }) {
             >
               {stat.change}
             </span>
-            <span className="text-xs text-slate-500">vs last week</span>
-          </div>
+            <span className="text-xs text-slate-400 hidden sm:inline">
+              vs last week
+            </span>
+          </div> */}
         </div>
       ))}
     </div>

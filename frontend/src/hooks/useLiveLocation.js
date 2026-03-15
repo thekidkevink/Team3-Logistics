@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export default function useLiveLocation() {
   const [location, setLocation] = useState(null);
@@ -6,59 +6,93 @@ export default function useLiveLocation() {
   const [permissionState, setPermissionState] = useState("unknown");
   const [isSimulated, setIsSimulated] = useState(false);
 
-  useEffect(() => {
-    let watchId;
+  const watchIdRef = useRef(null);
+  const isSimulatedRef = useRef(false);
 
-    // Listen for simulation updates
+  useEffect(() => {
+    isSimulatedRef.current = isSimulated;
+  }, [isSimulated]);
+
+  useEffect(() => {
+    if (!("geolocation" in navigator)) {
+      setLocationError("Geolocation is not supported on this browser.");
+      return;
+    }
+
+    let permissionStatus;
+
     const handleSimulationUpdate = (event) => {
-      setLocation(event.detail);
+      const detail = event.detail;
+      if (!detail) return;
+
+      setLocation({
+        latitude: detail.latitude,
+        longitude: detail.longitude,
+        accuracy: detail.accuracy ?? 5,
+        heading: detail.heading ?? null,
+        speed: detail.speed ?? null,
+        timestamp: detail.timestamp ?? Date.now(),
+        isSimulated: true,
+        deviation: Boolean(detail.deviation),
+      });
+
       setIsSimulated(true);
+      setLocationError("");
+    };
+
+    const handleSimulationModeChange = (event) => {
+      const nextIsSimulated = Boolean(event.detail?.isSimulated);
+      setIsSimulated(nextIsSimulated);
+
+      if (nextIsSimulated) {
+        setLocationError("");
+      }
     };
 
     window.addEventListener(
       "simulation-location-update",
       handleSimulationUpdate,
     );
+    window.addEventListener(
+      "simulation-mode-change",
+      handleSimulationModeChange,
+    );
 
     async function initLocation() {
-      if (!("geolocation" in navigator)) {
-        setLocationError("Geolocation is not supported on this browser.");
-        return;
-      }
-
       try {
         if ("permissions" in navigator && navigator.permissions?.query) {
-          const result = await navigator.permissions.query({
+          permissionStatus = await navigator.permissions.query({
             name: "geolocation",
           });
-          setPermissionState(result.state);
-          result.onchange = () => setPermissionState(result.state);
+
+          setPermissionState(permissionStatus.state);
+          permissionStatus.onchange = () =>
+            setPermissionState(permissionStatus.state);
         }
       } catch {
         // ignore permission query issues
       }
 
-      // Only use real GPS if not in simulation mode
-      watchId = navigator.geolocation.watchPosition(
+      watchIdRef.current = navigator.geolocation.watchPosition(
         (position) => {
-          if (!isSimulated) {
-            // Only update from GPS if not simulating
-            setLocation({
-              latitude: position.coords.latitude,
-              longitude: position.coords.longitude,
-              accuracy: position.coords.accuracy,
-              heading: position.coords.heading,
-              speed: position.coords.speed,
-              timestamp: position.timestamp,
-              isSimulated: false,
-            });
-            setLocationError("");
-          }
+          if (isSimulatedRef.current) return;
+
+          setLocation({
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            accuracy: position.coords.accuracy,
+            heading: position.coords.heading,
+            speed: position.coords.speed,
+            timestamp: position.timestamp,
+            isSimulated: false,
+            deviation: false,
+          });
+
+          setLocationError("");
         },
         (error) => {
-          if (!isSimulated) {
-            setLocationError(error.message || "Unable to read live location.");
-          }
+          if (isSimulatedRef.current) return;
+          setLocationError(error.message || "Unable to read live location.");
         },
         {
           enableHighAccuracy: true,
@@ -71,24 +105,34 @@ export default function useLiveLocation() {
     initLocation();
 
     return () => {
-      if (watchId != null) navigator.geolocation.clearWatch(watchId);
+      if (watchIdRef.current != null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+      }
+
+      if (permissionStatus) {
+        permissionStatus.onchange = null;
+      }
+
       window.removeEventListener(
         "simulation-location-update",
         handleSimulationUpdate,
       );
+      window.removeEventListener(
+        "simulation-mode-change",
+        handleSimulationModeChange,
+      );
     };
-  }, [isSimulated]);
+  }, []);
 
-  // Function to manually set location (for simulation)
   const setSimulatedLocation = (simLocation) => {
     setLocation({
       ...simLocation,
       isSimulated: true,
     });
     setIsSimulated(true);
+    setLocationError("");
   };
 
-  // Function to switch back to real GPS
   const useRealGPS = () => {
     setIsSimulated(false);
   };

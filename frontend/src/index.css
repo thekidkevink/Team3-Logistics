@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 html,
 body,
 #root {
@@ -8,29 +10,50 @@ body,
 
 body {
   margin: 0;
-  background: #ffffff;
-  color: #1e293b;
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+/* Light mode (default) */
+body {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+/* Dark mode */
+.dark body {
+  background: #0f172a;
+  color: #f8fafc;
 }
 
 /* Mapbox customization */
-.mapboxgl-map {
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-}
-
 .mapboxgl-popup-content {
   border-radius: 8px;
   padding: 12px;
-  background: #ffffff;
-  color: #1e293b;
   border: 1px solid #e2e8f0;
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
 }
 
+/* Light mode map popup */
+.mapboxgl-popup-content {
+  background: #ffffff;
+  color: #1e293b;
+}
+
+/* Dark mode map popup */
+.dark .mapboxgl-popup-content {
+  background: #1e293b;
+  color: #e2e8f0;
+  border-color: #334155;
+}
+
 .mapboxgl-popup-close-button {
-  color: #64748b;
   font-size: 16px;
   padding: 4px 8px;
+}
+
+/* Light mode close button */
+.mapboxgl-popup-close-button {
+  color: #64748b;
 }
 
 .mapboxgl-popup-close-button:hover {
@@ -38,10 +61,24 @@ body {
   background: none;
 }
 
+/* Dark mode close button */
+.dark .mapboxgl-popup-close-button {
+  color: #94a3b8;
+}
+
+.dark .mapboxgl-popup-close-button:hover {
+  color: #f8fafc;
+}
+
+/* Mapbox controls */
 .mapboxgl-ctrl-group {
-  background: #ffffff !important;
   border: 1px solid #e2e8f0 !important;
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05) !important;
+}
+
+/* Light mode controls */
+.mapboxgl-ctrl-group {
+  background: #ffffff !important;
 }
 
 .mapboxgl-ctrl-group button {
@@ -52,11 +89,29 @@ body {
   background-color: #f8fafc !important;
 }
 
+/* Dark mode controls */
+.dark .mapboxgl-ctrl-group {
+  background: #1e293b !important;
+  border-color: #334155 !important;
+}
+
+.dark .mapboxgl-ctrl-group button {
+  background-color: #1e293b !important;
+}
+
+.dark .mapboxgl-ctrl-group button:hover {
+  background-color: #2d3a4f !important;
+}
+
 .mapboxgl-ctrl-icon {
   filter: invert(0.4);
 }
 
-/* Custom scrollbar */
+.dark .mapboxgl-ctrl-icon {
+  filter: invert(0.8);
+}
+
+/* Custom scrollbar - light mode */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -73,6 +128,19 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
+}
+
+/* Dark mode scrollbar */
+.dark ::-webkit-scrollbar-track {
+  background: #1e293b;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #475569;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
 }
 
 /* Custom marker styles */
@@ -95,4 +163,9 @@ body {
 
 .live-pulse {
   animation: pulse 2s infinite;
+}
+
+/* Dark mode pulse adjustment */
+.dark .live-pulse {
+  box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6);
 }

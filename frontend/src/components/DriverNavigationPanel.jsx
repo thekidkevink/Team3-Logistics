@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRightIcon,
   SpeakerWaveIcon,
@@ -6,6 +6,7 @@ import {
   ArrowPathIcon,
   PhoneIcon,
   ExclamationTriangleIcon,
+  PlayIcon,
 } from "@heroicons/react/24/outline";
 import NavigationService from "../services/NavigationService";
 
@@ -17,24 +18,41 @@ export default function DriverNavigationPanel({
   remainingStops,
 }) {
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
-  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [voiceEnabled, setVoiceEnabled] = useState(
+    NavigationService.voiceEnabled,
+  );
+  const [voiceStarted, setVoiceStarted] = useState(
+    NavigationService.voiceActivated,
+  );
   const [arrivalAlert, setArrivalAlert] = useState(false);
   const [distanceToNext, setDistanceToNext] = useState(null);
   const [timeToNext, setTimeToNext] = useState(null);
+
   const proximityAlerted = useRef(false);
   const arrivalAlerted = useRef(false);
 
-  // Initialize voice
+  // Track spoken instructions so each is only spoken once
+  const spokenInstructionKeys = useRef(new Set());
+
+  const currentInstruction = useMemo(() => {
+    return liveLeg?.instructions?.[currentStepIndex] || "Follow the route";
+  }, [liveLeg, currentStepIndex]);
+
+  // Reset step and spoken history when route changes
   useEffect(() => {
-    NavigationService.initVoice();
-    setVoiceEnabled(NavigationService.voiceEnabled);
-  }, []);
+    setCurrentStepIndex(0);
+    spokenInstructionKeys.current.clear();
+    proximityAlerted.current = false;
+    arrivalAlerted.current = false;
+    setArrivalAlert(false);
+    NavigationService.resetLastSpoken();
+  }, [liveLeg?.id, nextStop?.location_name]);
 
   // Calculate distance to next stop
   useEffect(() => {
     if (!location || !nextStop) return;
 
-    const R = 6371e3; // Earth's radius in meters
+    const R = 6371e3;
     const φ1 = (location.latitude * Math.PI) / 180;
     const φ2 = (nextStop.latitude * Math.PI) / 180;
     const Δφ = ((nextStop.latitude - location.latitude) * Math.PI) / 180;
@@ -43,98 +61,132 @@ export default function DriverNavigationPanel({
     const a =
       Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
       Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    const distance = R * c; // in meters
+    const distance = R * c;
 
     setDistanceToNext(distance);
 
-    // Estimate time based on average speed of 50 km/h
     const timeMinutes = (distance / 1000 / 50) * 60;
     setTimeToNext(timeMinutes);
 
-    // Proximity alerts
+    if (!voiceStarted || !voiceEnabled) return;
+
+    // Speak proximity warning once
     if (distance < 500 && !proximityAlerted.current) {
-      // 500 meters away
       NavigationService.speakInstruction(
-        `You are 500 meters from ${nextStop.location_name.split(",")[0]}. Prepare to arrive.`,
+        `You are approaching ${nextStop.location_name.split(",")[0]}. Prepare to arrive.`,
         "high",
+        { dedupe: true },
       );
       proximityAlerted.current = true;
     }
 
+    // Speak arrival once
     if (distance < 100 && !arrivalAlerted.current) {
-      // 100 meters away
       NavigationService.speakInstruction(
         `You have arrived at ${nextStop.location_name.split(",")[0]}.`,
         "high",
+        { dedupe: true },
       );
       setArrivalAlert(true);
       arrivalAlerted.current = true;
     }
 
     if (distance > 600) {
-      // Reset alerts when moving away
       proximityAlerted.current = false;
       arrivalAlerted.current = false;
       setArrivalAlert(false);
     }
-  }, [location, nextStop]);
+  }, [location, nextStop, voiceStarted, voiceEnabled]);
 
-  // Speak next instruction when step changes
+  // Speak current instruction only once after voice has been started manually
   useEffect(() => {
-    if (!liveLeg?.instructions?.length || !voiceEnabled) return;
+    if (!voiceStarted || !voiceEnabled) return;
+    if (!liveLeg?.instructions?.length) return;
+    if (!currentInstruction) return;
 
-    const instructions = liveLeg.instructions;
-    if (currentStepIndex < instructions.length) {
-      const instruction = instructions[currentStepIndex];
+    const routeId = liveLeg?.id || "route";
+    const stepKey = `${routeId}-${currentStepIndex}-${currentInstruction}`;
 
-      // Add distance context if available
-      if (distanceToNext) {
-        const distanceKm = (distanceToNext / 1000).toFixed(1);
-        NavigationService.speakInstruction(
-          `In ${distanceKm} kilometers, ${instruction}`,
-          "normal",
-        );
-      } else {
-        NavigationService.speakInstruction(instruction, "normal");
-      }
+    if (spokenInstructionKeys.current.has(stepKey)) {
+      return;
     }
-  }, [currentStepIndex, liveLeg, voiceEnabled, distanceToNext]);
 
-  // Handle arriving at stop
+    spokenInstructionKeys.current.add(stepKey);
+
+    const spokenText =
+      distanceToNext != null
+        ? `Next instruction: ${currentInstruction}`
+        : currentInstruction;
+
+    NavigationService.speakInstruction(spokenText, "normal", {
+      dedupe: true,
+    });
+  }, [
+    currentStepIndex,
+    currentInstruction,
+    liveLeg,
+    voiceStarted,
+    voiceEnabled,
+    distanceToNext,
+  ]);
+
+  const startVoiceGuidance = () => {
+    const ok = NavigationService.initVoice();
+    if (!ok) return;
+
+    setVoiceStarted(true);
+    setVoiceEnabled(true);
+
+    if (currentInstruction) {
+      NavigationService.speakInstruction(
+        `Voice guidance started. ${currentInstruction}`,
+        "high",
+        { force: true, dedupe: false },
+      );
+
+      const routeId = liveLeg?.id || "route";
+      const stepKey = `${routeId}-${currentStepIndex}-${currentInstruction}`;
+      spokenInstructionKeys.current.add(stepKey);
+    }
+  };
+
   const handleArriveAtStop = () => {
-    NavigationService.speakInstruction(
-      `Great job! Please complete your delivery at ${nextStop?.location_name.split(",")[0]}.`,
-      "high",
-    );
+    if (voiceStarted && voiceEnabled) {
+      NavigationService.speakInstruction(
+        `Great job. Complete your delivery at ${nextStop?.location_name.split(",")[0]}.`,
+        "high",
+        { force: true, dedupe: false },
+      );
+    }
+
     onArriveAtStop();
     setCurrentStepIndex(0);
     proximityAlerted.current = false;
     arrivalAlerted.current = false;
     setArrivalAlert(false);
+    spokenInstructionKeys.current.clear();
+    NavigationService.resetLastSpoken();
   };
 
-  // Toggle voice
   const toggleVoice = () => {
+    if (!voiceStarted) return;
+
     const enabled = NavigationService.toggleVoice();
     setVoiceEnabled(enabled);
-
-    if (enabled) {
-      NavigationService.speakInstruction("Voice guidance enabled", "high");
-    }
   };
 
-  // Repeat last instruction
   const repeatInstruction = () => {
-    if (liveLeg?.instructions?.[currentStepIndex]) {
-      NavigationService.speakInstruction(
-        liveLeg.instructions[currentStepIndex],
-        "high",
-      );
-    }
+    if (!voiceStarted || !voiceEnabled) return;
+    if (!currentInstruction) return;
+
+    NavigationService.speakInstruction(currentInstruction, "high", {
+      force: true,
+      dedupe: false,
+    });
   };
 
-  // Move to next instruction
   const nextInstruction = () => {
     if (
       liveLeg?.instructions &&
@@ -156,29 +208,55 @@ export default function DriverNavigationPanel({
     <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
       {/* Header with voice controls */}
       <div className="p-4 border-b border-slate-200 bg-slate-50">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-slate-900">Navigation</h2>
+
           <div className="flex items-center gap-2">
-            <button
-              onClick={toggleVoice}
-              className="p-2 rounded-lg hover:bg-white transition"
-              title={voiceEnabled ? "Mute voice" : "Enable voice"}
-            >
-              {voiceEnabled ? (
-                <SpeakerWaveIcon className="w-5 h-5 text-blue-600" />
-              ) : (
-                <SpeakerXMarkIcon className="w-5 h-5 text-slate-400" />
-              )}
-            </button>
-            <button
-              onClick={repeatInstruction}
-              className="p-2 rounded-lg hover:bg-white transition"
-              title="Repeat instruction"
-            >
-              <ArrowPathIcon className="w-5 h-5 text-slate-600" />
-            </button>
+            {!voiceStarted ? (
+              <button
+                onClick={startVoiceGuidance}
+                className="px-3 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition flex items-center gap-2"
+                title="Start voice guidance"
+              >
+                <PlayIcon className="w-4 h-4" />
+                Start Voice
+              </button>
+            ) : (
+              <>
+                <button
+                  onClick={toggleVoice}
+                  className="p-2 rounded-lg hover:bg-white transition"
+                  title={voiceEnabled ? "Mute voice" : "Enable voice"}
+                >
+                  {voiceEnabled ? (
+                    <SpeakerWaveIcon className="w-5 h-5 text-blue-600" />
+                  ) : (
+                    <SpeakerXMarkIcon className="w-5 h-5 text-slate-400" />
+                  )}
+                </button>
+
+                <button
+                  onClick={repeatInstruction}
+                  className="p-2 rounded-lg hover:bg-white transition"
+                  title="Repeat instruction"
+                  disabled={!voiceEnabled}
+                >
+                  <ArrowPathIcon
+                    className={`w-5 h-5 ${
+                      voiceEnabled ? "text-slate-600" : "text-slate-300"
+                    }`}
+                  />
+                </button>
+              </>
+            )}
           </div>
         </div>
+
+        {!voiceStarted && (
+          <p className="text-xs text-slate-500 mt-3">
+            Voice guidance will only start after the driver clicks Start Voice.
+          </p>
+        )}
       </div>
 
       {/* Next stop info */}
@@ -192,6 +270,7 @@ export default function DriverNavigationPanel({
             <p className="text-sm font-semibold text-slate-900 mt-1">
               {nextStop.location_name.split(",")[0]}
             </p>
+
             {distanceToNext !== null && (
               <div className="flex items-center gap-4 mt-2 text-sm">
                 <span className="text-slate-600">
@@ -234,7 +313,7 @@ export default function DriverNavigationPanel({
         <div className="mb-4">
           <p className="text-xs text-slate-500 mb-2">CURRENT INSTRUCTION</p>
           <p className="text-lg font-medium text-slate-900">
-            {liveLeg.instructions?.[currentStepIndex] || "Follow the route"}
+            {currentInstruction}
           </p>
         </div>
 
