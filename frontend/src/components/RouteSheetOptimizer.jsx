@@ -5,6 +5,7 @@ import {
   CheckCircleIcon,
   MapIcon,
 } from "@heroicons/react/24/outline";
+import MapPanel from "./MapPanel";
 
 function SummaryCard({ label, value, accent = "text-slate-900" }) {
   return (
@@ -237,7 +238,7 @@ export default function RouteSheetOptimizer() {
 
       {analysis && (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
             <SummaryCard
               label="Actual Distance"
               value={`${analysis.comparison.actual_distance_km} km`}
@@ -256,14 +257,34 @@ export default function RouteSheetOptimizer() {
               value={`${analysis.comparison.percent_improvement}%`}
               accent="text-green-600"
             />
+            <SummaryCard
+              label="Coverage Check"
+              value={
+                analysis.coverage?.all_required_stops_preserved
+                  ? "All stops kept"
+                  : "Check stops"
+              }
+              accent={
+                analysis.coverage?.all_required_stops_preserved
+                  ? "text-green-600"
+                  : "text-amber-600"
+              }
+            />
           </div>
+
+          <MapPanel
+            actualRouteStops={analysis.actual_route?.stops}
+            actualRouteGeometry={analysis.actual_route_mapbox?.geometry}
+            optimizedRouteStops={analysis.optimized_route?.stops}
+            optimizedRouteGeometry={analysis.optimized_route_mapbox?.geometry}
+          />
 
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
             <h3 className="text-lg font-semibold text-slate-900 mb-4">
               Day Summary
             </h3>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 text-sm">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4 text-sm">
               <div>
                 <p className="text-slate-500">Selected Day</p>
                 <p className="font-medium text-slate-900 mt-1">
@@ -286,6 +307,12 @@ export default function RouteSheetOptimizer() {
                 <p className="text-slate-500">Delivery Stops</p>
                 <p className="font-medium text-slate-900 mt-1">
                   {analysis.actual_route.delivery_stop_count}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Total Idle Time</p>
+                <p className="font-medium text-slate-900 mt-1">
+                  {analysis.actual_route.total_idle_time || "N/A"}
                 </p>
               </div>
             </div>

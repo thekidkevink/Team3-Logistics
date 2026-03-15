@@ -1,8 +1,11 @@
 from __future__ import annotations
+from recommendations.mapbox_directions import get_mapbox_route_for_stops
 
+import os
 from typing import Dict, List, Tuple
 
 import pandas as pd
+import requests
 
 from processing.preprocess_logs import load_and_clean_file
 from processing.distance_matrix import build_distance_matrix
@@ -12,6 +15,8 @@ from optimization.vrp_solver import solve_cvrp
 DEPOT_NAME_KEYWORDS = [
     "new era office",
 ]
+
+MAPBOX_ACCESS_TOKEN = os.getenv("MAPBOX_ACCESS_TOKEN") or os.getenv("VITE_MAPBOX_ACCESS_TOKEN")
 
 
 def is_depot_name(name: str | None) -> bool:
@@ -222,6 +227,7 @@ def optimize_day_route(actual_route: Dict) -> Dict:
     if not unique_stops:
         return {
             "distance_km": 0,
+            "distance_m": 0,
             "stops": [depot, depot],
             "delivery_stop_count": 0,
         }
@@ -261,7 +267,90 @@ def optimize_day_route(actual_route: Dict) -> Dict:
     }
 
 
-def generate_insights(actual_route: Dict, optimized_route: Dict) -> List[str]:
+def get_mapbox_route_for_stops(stops: List[Dict]) -> Dict | None:
+    if not MAPBOX_ACCESS_TOKEN:
+        return None
+
+    valid_stops = [
+        stop for stop in stops
+        if stop.get("latitude") is not None and stop.get("longitude") is not None
+    ]
+
+    if len(valid_stops) < 2:
+        return None
+
+    coordinates = ";".join(
+        f"{stop['longitude']},{stop['latitude']}" for stop in valid_stops
+    )
+
+    url = (
+        f"https://api.mapbox.com/directions/v5/mapbox/driving/{coordinates}"
+        f"?access_token={MAPBOX_ACCESS_TOKEN}"
+        f"&geometries=geojson"
+        f"&overview=full"
+        f"&steps=false"
+        f"&continue_straight=true"
+    )
+
+    response = requests.get(url, timeout=30)
+    if not response.ok:
+        return {
+            "error": f"Mapbox request failed with status {response.status_code}"
+        }
+
+    payload = response.json()
+    routes = payload.get("routes", [])
+    if not routes:
+        return {"error": "No Mapbox route returned"}
+
+    route = routes[0]
+    return {
+        "distance_m": route["distance"],
+        "distance_km": round(route["distance"] / 1000, 2),
+        "duration_s": route["duration"],
+        "duration_min": round(route["duration"] / 60, 1),
+        "geometry": route["geometry"],
+    }
+
+
+def validate_stop_coverage(actual_route: Dict, optimized_route: Dict) -> Dict:
+    actual_points = {
+        (
+            str(stop["location_name"]).strip().lower(),
+            round(float(stop["latitude"]), 5),
+            round(float(stop["longitude"]), 5),
+        )
+        for stop in actual_route["stops"]
+        if not is_depot_name(stop["location_name"])
+        and stop["latitude"] is not None
+        and stop["longitude"] is not None
+    }
+
+    optimized_points = {
+        (
+            str(stop["location_name"]).strip().lower(),
+            round(float(stop["latitude"]), 5),
+            round(float(stop["longitude"]), 5),
+        )
+        for stop in optimized_route["stops"]
+        if not is_depot_name(stop["location_name"])
+        and stop["latitude"] is not None
+        and stop["longitude"] is not None
+    }
+
+    missing = actual_points - optimized_points
+    extra = optimized_points - actual_points
+
+    return {
+        "actual_unique_stop_count": len(actual_points),
+        "optimized_unique_stop_count": len(optimized_points),
+        "missing_stop_count": len(missing),
+        "extra_stop_count": len(extra),
+        "all_required_stops_preserved": len(missing) == 0,
+    }
+
+
+def generate_insights(actual_route: Dict, optimized_route: Dict, coverage: Dict) -> List[str]:
     insights = []
 
     actual_distance = actual_route.get("distance_km") or 0
@@ -286,9 +375,9 @@ def generate_insights(actual_route: Dict, optimized_route: Dict) -> List[str]:
             "The actual delivery run appears to revisit some locations, which may indicate backtracking."
         )
 
-    if actual_route.get("delivery_stop_count", 0) > optimized_route.get("delivery_stop_count", 0):
+    if coverage["all_required_stops_preserved"]:
         insights.append(
-            "The actual route contains repeated visit points, while the optimized version uses unique delivery stops."
+            "The optimized route keeps the same required delivery points and only improves the visiting order."
         )
 
     insights.append(
@@ -311,6 +400,11 @@ def analyze_uploaded_route_sheet(file_path: str, day: str | None = None) -> Dict
     actual_route = build_actual_day_route(df, selected_day)
     optimized_route = optimize_day_route(actual_route)
 
+    actual_mapbox = get_mapbox_route_for_stops(actual_route["stops"])
+    optimized_mapbox = get_mapbox_route_for_stops(optimized_route["stops"])
+
+    coverage = validate_stop_coverage(actual_route, optimized_route)
+
     actual_distance = actual_route.get("distance_km") or 0
     optimized_distance = optimized_route.get("distance_km") or 0
     distance_saved_km = round(actual_distance - optimized_distance, 2)
@@ -324,11 +418,14 @@ def analyze_uploaded_route_sheet(file_path: str, day: str | None = None) -> Dict
         "selected_day": selected_day,
         "actual_route": actual_route,
         "optimized_route": optimized_route,
+        "actual_route_mapbox": actual_mapbox,
+        "optimized_route_mapbox": optimized_mapbox,
+        "coverage": coverage,
         "comparison": {
             "actual_distance_km": round(actual_distance, 2),
             "optimized_distance_km": round(optimized_distance, 2),
             "distance_saved_km": distance_saved_km,
             "percent_improvement": percent_improvement,
         },
-        "insights": generate_insights(actual_route, optimized_route),
+        "insights": generate_insights(actual_route, optimized_route, coverage),
     }
